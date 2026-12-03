@@ -175,8 +175,8 @@ impl Inner {
     }
 
     /// Backlight level to hold while dozing. Defaults to the panel minimum;
-    /// `persist.vendor.rianixia.doze_brightness` (or the `persist.sys.` alias)
-    /// overrides it with a raw backlight value.
+    /// `persist.sys.rianixia.obright_aod` / `persist.vendor.rianixia.obright_aod`
+    /// (or the `doze_brightness` fallback) overrides it with a raw backlight value.
     pub fn doze_level(&self) -> i32 {
         crate::properties::read_doze_brightness()
             .unwrap_or_else(|| self.hw_min())

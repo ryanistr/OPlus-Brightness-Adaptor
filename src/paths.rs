@@ -21,22 +21,11 @@ pub(crate) fn persist_obright_node() -> &'static str { "persist.sys.rianixia.obr
 pub(crate) fn persist_hw_min() -> &'static str { "persist.sys.rianixia.hw_min" }
 pub(crate) fn persist_hw_max() -> &'static str { "persist.sys.rianixia.hw_max" }
 
-// AOSP display_color_mode -> OPlus oplus_customize_color_mode bridge.
-pub(crate) fn vendor_colormode_bridge() -> &'static str { "persist.vendor.rianixia.colormode_bridge" }
-pub(crate) fn persist_colormode_bridge() -> &'static str { "persist.sys.rianixia.colormode_bridge" }
-pub(crate) fn vendor_colormode_standard() -> &'static str { "persist.vendor.rianixia.colormode_standard" }
-pub(crate) fn persist_colormode_standard() -> &'static str { "persist.sys.rianixia.colormode_standard" }
-pub(crate) fn vendor_colormode_natural() -> &'static str { "persist.vendor.rianixia.colormode_natural" }
-pub(crate) fn persist_colormode_natural() -> &'static str { "persist.sys.rianixia.colormode_natural" }
-pub(crate) fn vendor_colormode_vivid() -> &'static str { "persist.vendor.rianixia.colormode_vivid" }
-pub(crate) fn persist_colormode_vivid() -> &'static str { "persist.sys.rianixia.colormode_vivid" }
-pub(crate) fn vendor_colormode_sf_natural() -> &'static str { "persist.vendor.rianixia.colormode_sf_natural" }
-pub(crate) fn persist_colormode_sf_natural() -> &'static str { "persist.sys.rianixia.colormode_sf_natural" }
-pub(crate) fn vendor_colormode_sf_vivid() -> &'static str { "persist.vendor.rianixia.colormode_sf_vivid" }
-pub(crate) fn persist_colormode_sf_vivid() -> &'static str { "persist.sys.rianixia.colormode_sf_vivid" }
 
 // Raw backlight level (1..max_hw_brightness) to hold while the panel is in
-// DOZE / AOD. Unset means the panel minimum (hw_min).
+// DOZE / AOD. Unset or <= 0 falls back to the panel minimum (hw_min).
+pub(crate) fn vendor_obright_aod() -> &'static str { "persist.vendor.rianixia.obright_aod" }
+pub(crate) fn persist_obright_aod() -> &'static str { "persist.sys.rianixia.obright_aod" }
 pub(crate) fn vendor_doze_brightness() -> &'static str { "persist.vendor.rianixia.doze_brightness" }
 pub(crate) fn persist_doze_brightness() -> &'static str { "persist.sys.rianixia.doze_brightness" }
 

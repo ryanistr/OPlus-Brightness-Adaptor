@@ -28,16 +28,13 @@ Each property takes `1` to turn it on and `0` to turn it off unless noted.
 |---|---|
 | `persist.sys.rianixia.obright_min` | Sets the lowest brightness. Use a raw backlight number. |
 | `persist.sys.rianixia.obright_max` | Sets the highest brightness. Use a raw backlight number. |
-| `persist.sys.rianixia.doze_brightness` | Sets the AOD brightness while the screen is dimmed. |
+| `persist.sys.rianixia.obright_aod` | Sets the AOD brightness while the screen is dimmed. Unset, `0`, or `-1` uses the panel minimum. |
+| `persist.sys.rianixia.doze_brightness` | Fallback alias for AOD brightness while the screen is dimmed. |
 | `persist.sys.rianixia.aod_support` | Turns AOD on or off. |
 | `persist.sys.rianixia.aod_panoramic_support` | Turns Full-Screen/Panoramic AOD on or off. |
 | `persist.sys.rianixia.aod_all_day_support` | Turns all-day AOD on or off. |
 | `persist.sys.rianixia.aod_doze_only` | Keeps AOD in the DOZE state. |
 | `persist.sys.rianixia.debug` | Turns debug logs on or off. |
-| `persist.sys.rianixia.colormode_bridge` | Turns the colour mode bridge on or off. Off by default; set `1` to enable. |
-| `persist.sys.rianixia.colormode_standard` | OPlus mode used for Standard. Default `15`. |
-| `persist.sys.rianixia.colormode_natural` | OPlus mode used for Natural. Default `16`. |
-| `persist.sys.rianixia.colormode_vivid` | OPlus mode used for Vivid. Default `17`. |
 
 Every property also works with a `persist.vendor.rianixia.*` name. If both are set, the vendor name wins.
 

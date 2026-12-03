@@ -6,7 +6,7 @@ use crate::ffi::{__system_property_get, __system_property_set};
 pub(crate) fn get_prop(key: &str) -> Option<String> {
     const PROP_VALUE_MAX: usize = 92;
     let c_key = CString::new(key).ok()?;
-    let mut buffer = vec![0u8; PROP_VALUE_MAX];
+    let mut buffer = [0u8; PROP_VALUE_MAX];
     let len = unsafe { __system_property_get(c_key.as_ptr() as *const c_uchar, buffer.as_mut_ptr() as *mut c_uchar) };
     if len > 0 {
         let c_str = unsafe { CStr::from_ptr(buffer.as_ptr() as *const c_char) };
@@ -99,48 +99,6 @@ pub(crate) fn read_bool_prop(keys: &[&str], default: bool) -> bool {
     default
 }
 
-pub(crate) fn colormode_bridge_enabled() -> bool {
-    // Opt-in: most users do not want any colour-mode polling or SF writes.
-    // Set persist.vendor.rianixia.colormode_bridge=1 (or the persist.sys
-    // fallback) to enable; anything else leaves the bridge off.
-    read_bool_prop(
-        &[crate::paths::vendor_colormode_bridge(), crate::paths::persist_colormode_bridge()],
-        false,
-    )
-}
-
-pub(crate) fn colormode_target(mode: i32) -> Option<i32> {
-    let (keys, default) = match mode {
-        301 | 302 => (
-            [
-                crate::paths::vendor_colormode_standard(),
-                crate::paths::persist_colormode_standard(),
-            ],
-            15,
-        ),
-        303 => (
-            [
-                crate::paths::vendor_colormode_natural(),
-                crate::paths::persist_colormode_natural(),
-            ],
-            16,
-        ),
-        307 => (
-            [
-                crate::paths::vendor_colormode_vivid(),
-                crate::paths::persist_colormode_vivid(),
-            ],
-            17,
-        ),
-        _ => return None,
-    };
-    Some(
-        keys.iter()
-            .filter_map(|key| get_prop_int(key))
-            .find(|&v| v > 0)
-            .unwrap_or(default),
-    )
-}
 
 pub(crate) fn aod_support() -> bool {
     read_bool_prop(
@@ -170,14 +128,21 @@ pub(crate) fn aod_panoramic_support() -> bool {
     )
 }
 
+fn resolve_positive_int<I: IntoIterator<Item = Option<i32>>>(values: I) -> Option<i32> {
+    values.into_iter().flatten().find(|&v| v > 0)
+}
+
 pub(crate) fn read_doze_brightness() -> Option<i32> {
-    [
-        crate::paths::vendor_doze_brightness(),
-        crate::paths::persist_doze_brightness(),
-    ]
-    .into_iter()
-    .filter_map(get_prop_int)
-    .find(|&v| v > 0)
+    resolve_positive_int(
+        [
+            crate::paths::vendor_obright_aod(),
+            crate::paths::persist_obright_aod(),
+            crate::paths::vendor_doze_brightness(),
+            crate::paths::persist_doze_brightness(),
+        ]
+        .into_iter()
+        .map(get_prop_int),
+    )
 }
 
 pub(crate) fn read_override_node() -> Option<String> {
@@ -211,5 +176,12 @@ mod tests {
         assert!(is_truthy("1"));
         assert!(!is_truthy("false"));
         assert!(!is_truthy("0"));
+    }
+
+    #[test]
+    fn resolve_positive_int_skips_missing_zero_and_negative() {
+        assert_eq!(resolve_positive_int([None, Some(-1), Some(0)]), None);
+        assert_eq!(resolve_positive_int([None, Some(-1), Some(0), Some(200)]), Some(200));
+        assert_eq!(resolve_positive_int([Some(200), Some(150)]), Some(200));
     }
 }
