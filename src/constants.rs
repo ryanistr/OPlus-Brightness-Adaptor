@@ -25,8 +25,8 @@ pub(crate) const STATE_CHANGE_LEVEL: i32 = 10;
 /// makes them two separate commands.
 pub(crate) const STATE_CHANGE_DELAY_MS: u64 = 30;
 
-pub const SCREEN_STATE_OFF: i32 = 0;
-pub const SCREEN_STATE_OFF_AOD: i32 = 1;
+pub const SCREEN_STATE_UNKNOWN: i32 = 0;
+pub const SCREEN_STATE_OFF: i32 = 1;
 pub const SCREEN_STATE_ON: i32 = 2;
 pub const SCREEN_STATE_DOZE: i32 = 3;
 pub const SCREEN_STATE_DOZE_SUSPEND: i32 = 4;

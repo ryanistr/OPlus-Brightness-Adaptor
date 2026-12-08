@@ -85,6 +85,7 @@ pub struct Inner {
     pub has_brightness: AtomicBool,
     pub screen_state: AtomicI32,
     pub sysfs_fd: Option<i32>,
+    pub bright_node: String,
     pub persistence_path: Option<PathBuf>,
     pub hook_signal: Arc<HookSignal>,
 }
@@ -161,9 +162,7 @@ impl Inner {
 
     /// Whether the panel is fully off.
     pub fn is_screen_off(&self) -> bool {
-        let state = self.current_screen_state();
-        state == crate::constants::SCREEN_STATE_OFF
-            || state == crate::constants::SCREEN_STATE_OFF_AOD
+        self.current_screen_state() == crate::constants::SCREEN_STATE_OFF
     }
 
     /// Whether AOD or Doze is active.
@@ -171,16 +170,64 @@ impl Inner {
         let state = self.current_screen_state();
         state == crate::constants::SCREEN_STATE_DOZE
             || state == crate::constants::SCREEN_STATE_DOZE_SUSPEND
-            || state == crate::constants::SCREEN_STATE_OFF_AOD
     }
 
-    /// Backlight level to hold while dozing. Defaults to the panel minimum;
-    /// `persist.sys.rianixia.obright_aod` / `persist.vendor.rianixia.obright_aod`
-    /// (or the `doze_brightness` fallback) overrides it with a raw backlight value.
+    /// Whether AOD is enabled via system properties and the `feature::AOD` store.
+    pub fn is_aod_enabled(&self) -> bool {
+        if !crate::properties::aod_support() {
+            return false;
+        }
+        self.store
+            .get(0, feature::AOD)
+            .and_then(|v| match v {
+                Value::Int(n) => Some(n > 0),
+                _ => None,
+            })
+            .unwrap_or(true)
+    }
+
+    /// Backlight level to hold while dozing (AOD).
+    ///
+    /// `STATE_DOZE` / `STATE_DOZE_SUSPEND` is always AOD: uses the configured
+    /// AOD brightness property (`persist.vendor.rianixia.obright_aod` /
+    /// `persist.sys.rianixia.obright_aod` / `doze_brightness`) when set,
+    /// otherwise falls back to `hw_min` (which may be > 1 on some devices),
+    /// clamped to `1..=hw_max`.
     pub fn doze_level(&self) -> i32 {
-        crate::properties::read_doze_brightness()
-            .unwrap_or_else(|| self.hw_min())
-            .clamp(1, self.hw_max().max(1))
+        self.resolve_doze_level(crate::properties::read_doze_brightness())
+    }
+
+    pub(crate) fn resolve_doze_level(&self, aod_brightness: Option<i32>) -> i32 {
+        let max_hw = self.hw_max().max(1);
+        match aod_brightness {
+            Some(level) if level > 0 => level.clamp(1, max_hw),
+            _ => self.hw_min().clamp(1, max_hw),
+        }
+    }
+
+    /// Backlight level to hold when the panel is in `STATE_OFF`.
+    ///
+    /// Always returns `BRIGHTNESS_OFF` (0) unless AOD is enabled and a specific
+    /// positive AOD brightness is configured.
+    pub fn screen_off_level(&self) -> i32 {
+        self.resolve_screen_off_level(
+            self.is_aod_enabled(),
+            crate::properties::read_doze_brightness(),
+        )
+    }
+
+    pub(crate) fn resolve_screen_off_level(
+        &self,
+        aod_enabled: bool,
+        aod_brightness: Option<i32>,
+    ) -> i32 {
+        if !aod_enabled {
+            return BRIGHTNESS_OFF;
+        }
+        match aod_brightness {
+            Some(level) if level > 0 => level.clamp(1, self.hw_max().max(1)),
+            _ => BRIGHTNESS_OFF,
+        }
     }
 
     /// Re-apply the configured doze level while the panel is dozing. Called by
@@ -194,7 +241,7 @@ impl Inner {
         // DOZE <-> DOZE_SUSPEND transition, bypassing our cached last value.
         // Compare against the live sysfs node so the override wins quickly
         // without writing when nothing changed.
-        if crate::utils::read_file_int(crate::paths::bright_path()) == Some(target) {
+        if crate::utils::read_file_int(&self.bright_node) == Some(target) {
             return;
         }
         // Force past the writer's cached value: DisplayPowerController writes
@@ -202,7 +249,7 @@ impl Inner {
         self.write_sysfs_forced(target, dbg);
     }
 
-    /// Ensure the panel backlight is holding the configured doze level rather than 0.
+    /// Ensure the panel backlight is holding the configured doze level.
     pub fn ensure_doze_level(&self, dbg: bool) {
         if self.is_doze_or_aod() {
             self.write_sysfs(self.doze_level(), dbg);
@@ -211,13 +258,13 @@ impl Inner {
 
     /// The level to write when the panel is being turned off.
     ///
-    /// The AOD-capable states are floored at the panel's own minimum level
-    /// (`hw_min`, falling back to 1) instead of being turned off.
+    /// Returns `doze_level()` while in DOZE/DOZE_SUSPEND, `screen_off_level()`
+    /// for `STATE_OFF`, and `BRIGHTNESS_OFF` (0) otherwise.
     fn off_level(&self) -> i32 {
         match self.current_screen_state() {
-            crate::constants::SCREEN_STATE_OFF_AOD
-            | crate::constants::SCREEN_STATE_DOZE
+            crate::constants::SCREEN_STATE_DOZE
             | crate::constants::SCREEN_STATE_DOZE_SUSPEND => self.doze_level(),
+            crate::constants::SCREEN_STATE_OFF => self.screen_off_level(),
             _ => BRIGHTNESS_OFF,
         }
     }
@@ -260,18 +307,14 @@ impl Inner {
             ));
         }
 
-        if state == crate::constants::SCREEN_STATE_OFF_AOD
-            || state == crate::constants::SCREEN_STATE_DOZE
+        if state == crate::constants::SCREEN_STATE_DOZE
             || state == crate::constants::SCREEN_STATE_DOZE_SUSPEND
         {
-            // AOD keeps the panel lit; the framework drives the doze level.
-            // Never write 0 here: the driver applies a zero write even in AOD
-            // mode and that blanks the AOD image.
             self.write_sysfs(self.doze_level(), dbg);
             return;
         }
 
-        self.write_sysfs(BRIGHTNESS_OFF, dbg);
+        self.write_sysfs(self.off_level(), dbg);
     }
 
     /// Apply the panel power state sent over the panel-feature AIDL.
@@ -446,6 +489,7 @@ impl PanelService {
         hw_max: i32,
         range: Arc<RwLock<BrightnessRange>>,
         sysfs_fd: Option<i32>,
+        bright_node: String,
     ) -> (Self, Arc<Inner>) {
         let persistence_path = crate::state::resolve_addon_dir().map(|d| d.join("last_brightness"));
         let persisted_raw = persistence_path
@@ -465,8 +509,9 @@ impl PanelService {
             last_hw_val: Mutex::new(-1),
             last_raw_val: AtomicI32::new(initial_raw),
             has_brightness: AtomicBool::new(has_initial),
-            screen_state: AtomicI32::new(2), // 2 = ON
+            screen_state: AtomicI32::new(crate::constants::SCREEN_STATE_ON),
             sysfs_fd,
+            bright_node,
             persistence_path,
             hook_signal: Arc::new(HookSignal::new()),
         });
@@ -765,11 +810,23 @@ fn default_panel_info(feature: i32) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::OpenOptions;
+    use std::os::unix::io::AsRawFd;
+
+    fn test_service(hw_min: i32, hw_max: i32) -> (PanelService, Arc<Inner>) {
+        let range = Arc::new(RwLock::new(BrightnessRange::new(222, 8191)));
+        PanelService::new(
+            hw_min,
+            hw_max,
+            range,
+            None,
+            crate::paths::bright_path().to_string(),
+        )
+    }
 
     #[test]
     fn get_max_brightness_returns_hw_max() {
-        let range = Arc::new(RwLock::new(BrightnessRange::new(222, 8191)));
-        let (service, _inner) = PanelService::new(1, 511, range, None);
+        let (service, _inner) = test_service(1, 511);
 
         let mut values = vec![0i32; 1];
         assert_eq!(
@@ -781,8 +838,7 @@ mod tests {
 
     #[test]
     fn get_panel_id_returns_5_slots() {
-        let range = Arc::new(RwLock::new(BrightnessRange::new(222, 8191)));
-        let (service, _inner) = PanelService::new(1, 511, range, None);
+        let (service, _inner) = test_service(1, 511);
 
         let mut values = vec![0i32; 5];
         assert_eq!(
@@ -795,8 +851,7 @@ mod tests {
 
     #[test]
     fn set_o_brightness_updates_store() {
-        let range = Arc::new(RwLock::new(BrightnessRange::new(222, 8191)));
-        let (service, inner) = PanelService::new(1, 511, range, None);
+        let (service, inner) = test_service(1, 511);
 
         assert_eq!(
             service.r#setDisplayPanelFeatureValue(feature::O_BRIGHTNESS, &[4000]).unwrap(),
@@ -831,13 +886,12 @@ mod tests {
     #[test]
     fn state_change_writes_intermediate_level_first() {
         // The intermediate level goes first, then the target.
-        let range = Arc::new(RwLock::new(BrightnessRange::new(222, 8191)));
-        let (_service, inner) = PanelService::new(1, 511, range.clone(), None);
+        let (_service, inner) = test_service(1, 511);
         assert_eq!(
             inner.state_change_levels(5),
             [10, 5]
         );
-        let (_service_4096, inner_4096) = PanelService::new(1, 4096, range, None);
+        let (_service_4096, inner_4096) = test_service(1, 4096);
         assert_eq!(
             inner_4096.state_change_levels(40),
             [80, 40]
@@ -851,8 +905,7 @@ mod tests {
 
     #[test]
     fn screen_state_off_drops_brightness_and_on_restores_it() {
-        let range = Arc::new(RwLock::new(BrightnessRange::new(222, 8191)));
-        let (service, inner) = PanelService::new(1, 511, range, None);
+        let (service, inner) = test_service(1, 511);
 
         // A brightness request while the screen is on is stored.
         service
@@ -872,16 +925,14 @@ mod tests {
 
     #[test]
     fn doze_keeps_the_panel_lit() {
-        let range = Arc::new(RwLock::new(BrightnessRange::new(222, 8191)));
-        let (_service, inner) = PanelService::new(1, 511, range, None);
+        let (_service, inner) = test_service(1, 511);
         inner.apply_screen_state(crate::constants::SCREEN_STATE_DOZE, false);
         assert!(!inner.is_screen_off());
     }
 
     #[test]
     fn fp_features_are_dropped_with_unknown_transaction() {
-        let range = Arc::new(RwLock::new(BrightnessRange::new(222, 8191)));
-        let (service, _inner) = PanelService::new(1, 511, range, None);
+        let (service, _inner) = test_service(1, 511);
 
         let mut values = vec![0i32; 1];
         assert!(service
@@ -903,10 +954,9 @@ mod tests {
 
     #[test]
     fn power_status_wakefulness_doze_handling() {
-        let range = Arc::new(RwLock::new(BrightnessRange::new(222, 8191)));
-        let (service, inner) = PanelService::new(1, 511, range, None);
+        let (service, inner) = test_service(1, 511);
 
-        // Wakefulness 3 = DOZING -> should enter DOZE and keep panel lit (hw_min)
+        // Wakefulness 3 = DOZING -> should enter DOZE (always AOD; defaults to hw_min)
         service
             .r#setDisplayPanelFeatureValue(feature::POWER_STATUS, &[3])
             .unwrap();
@@ -934,8 +984,7 @@ mod tests {
 
     #[test]
     fn aod_feature_returns_valid_nit() {
-        let range = Arc::new(RwLock::new(BrightnessRange::new(222, 8191)));
-        let (service, _inner) = PanelService::new(1, 511, range, None);
+        let (service, _inner) = test_service(1, 511);
 
         let mut values = vec![0i32; 1];
         // Before any set, AOD should return default (1) rather than failing
@@ -950,8 +999,7 @@ mod tests {
 
     #[test]
     fn panel_blank_refused_during_doze() {
-        let range = Arc::new(RwLock::new(BrightnessRange::new(222, 8191)));
-        let (service, inner) = PanelService::new(1, 511, range, None);
+        let (service, inner) = test_service(1, 511);
 
         // Put screen in DOZE
         inner.apply_screen_state(crate::constants::SCREEN_STATE_DOZE, false);
@@ -983,8 +1031,7 @@ mod tests {
 
     #[test]
     fn doze_suspend_coerced_to_doze() {
-        let range = Arc::new(RwLock::new(BrightnessRange::new(222, 8191)));
-        let (_service, inner) = PanelService::new(1, 511, range, None);
+        let (_service, inner) = test_service(1, 511);
 
         inner.apply_screen_state(crate::constants::SCREEN_STATE_DOZE_SUSPEND, false);
         assert_eq!(inner.screen_state.load(Ordering::SeqCst), crate::constants::SCREEN_STATE_DOZE);
@@ -1002,8 +1049,7 @@ mod tests {
 
     #[test]
     fn inner_hw_bounds_update_atomically() {
-        let range = Arc::new(RwLock::new(BrightnessRange::new(222, 8191)));
-        let (service, inner) = PanelService::new(1, 511, range, None);
+        let (service, inner) = test_service(1, 511);
         inner.update_hw_bounds(10, 4095);
         assert_eq!(inner.hw_min(), 10);
         assert_eq!(inner.hw_max(), 4095);
@@ -1014,5 +1060,100 @@ mod tests {
             0
         );
         assert_eq!(values, vec![4095]);
+    }
+
+    #[test]
+    fn display_state_off_is_not_doze_and_always_zero() {
+        let (_service, inner) = test_service(10, 511);
+
+        // Android Display.STATE_OFF == 1
+        assert_eq!(crate::constants::SCREEN_STATE_OFF, 1);
+        inner.apply_screen_state(crate::constants::SCREEN_STATE_OFF, false);
+        assert!(inner.is_screen_off());
+        assert!(!inner.is_doze_or_aod());
+        assert_eq!(inner.off_level(), BRIGHTNESS_OFF);
+    }
+
+    #[test]
+    fn resolve_doze_level_always_aod_with_hw_min_fallback() {
+        let (service, inner) = test_service(10, 511);
+
+        // No specific brightness or non-positive -> falls back to hw_min (which may be > 1)
+        assert_eq!(inner.resolve_doze_level(None), 10);
+        assert_eq!(inner.resolve_doze_level(Some(0)), 10);
+        assert_eq!(inner.resolve_doze_level(Some(-5)), 10);
+
+        // Positive override -> clamped to 1..=hw_max
+        assert_eq!(inner.resolve_doze_level(Some(1)), 1);
+        assert_eq!(inner.resolve_doze_level(Some(40)), 40);
+        assert_eq!(inner.resolve_doze_level(Some(999)), 511);
+
+        // hw_min == 0 still clamps to at least 1 in DOZE
+        inner.update_hw_bounds(0, 511);
+        assert_eq!(inner.resolve_doze_level(None), 1);
+        inner.update_hw_bounds(10, 511);
+
+        // STATE_DOZE is always AOD, even if feature::AOD == 0
+        service.r#setDisplayPanelFeatureValue(feature::AOD, &[0]).unwrap();
+        assert!(!inner.is_aod_enabled());
+        assert_eq!(inner.doze_level(), 10);
+    }
+
+    #[test]
+    fn resolve_screen_off_level_requires_aod_enabled_and_specific_brightness() {
+        let (_service, inner) = test_service(10, 511);
+
+        // AOD disabled -> always 0, even with specific brightness set
+        assert_eq!(inner.resolve_screen_off_level(false, None), BRIGHTNESS_OFF);
+        assert_eq!(inner.resolve_screen_off_level(false, Some(40)), BRIGHTNESS_OFF);
+
+        // AOD enabled, but no positive specific brightness -> 0
+        assert_eq!(inner.resolve_screen_off_level(true, None), BRIGHTNESS_OFF);
+        assert_eq!(inner.resolve_screen_off_level(true, Some(0)), BRIGHTNESS_OFF);
+        assert_eq!(inner.resolve_screen_off_level(true, Some(-5)), BRIGHTNESS_OFF);
+
+        // AOD enabled + positive specific brightness -> clamped to 1..=hw_max
+        assert_eq!(inner.resolve_screen_off_level(true, Some(1)), 1);
+        assert_eq!(inner.resolve_screen_off_level(true, Some(40)), 40);
+        assert_eq!(inner.resolve_screen_off_level(true, Some(999)), 511);
+    }
+
+    #[test]
+    fn enforce_doze_brightness_uses_discovered_bright_node() {
+        let tmp_path = std::env::temp_dir().join(format!(
+            "obright_test_node_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&tmp_path, "123\n").unwrap();
+        let file = OpenOptions::new().read(true).write(true).open(&tmp_path).unwrap();
+        let fd = file.as_raw_fd();
+
+        let range = Arc::new(RwLock::new(BrightnessRange::new(222, 8191)));
+        let (_service, inner) = PanelService::new(
+            10,
+            511,
+            range,
+            Some(fd),
+            tmp_path.to_string_lossy().into_owned(),
+        );
+
+        // In SCREEN_STATE_OFF, enforce_doze_brightness does nothing
+        inner.apply_screen_state(crate::constants::SCREEN_STATE_OFF, false);
+        std::fs::write(&tmp_path, "123\n").unwrap();
+        inner.enforce_doze_brightness(false);
+        assert_eq!(crate::utils::read_file_int(tmp_path.to_str().unwrap()), Some(123));
+
+        // In SCREEN_STATE_DOZE, enforce_doze_brightness reads tmp_path and enforces doze_level() (hw_min = 10)
+        inner.apply_screen_state(crate::constants::SCREEN_STATE_DOZE, false);
+        std::fs::write(&tmp_path, "123\n").unwrap();
+        inner.enforce_doze_brightness(false);
+        assert_eq!(crate::utils::read_file_int(tmp_path.to_str().unwrap()), Some(10));
+
+        drop(file);
+        let _ = std::fs::remove_file(&tmp_path);
     }
 }

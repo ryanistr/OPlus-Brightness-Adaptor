@@ -107,7 +107,13 @@ pub fn run() {
         }
     };
 
-    let (service, inner) = PanelService::new(hw_min, hw_max, Arc::clone(&range_arc), file_fd);
+    let (service, inner) = PanelService::new(
+        hw_min,
+        hw_max,
+        Arc::clone(&range_arc),
+        file_fd,
+        bright_node,
+    );
 
     if let Err(err) = service.register() {
         log_e(&format!(
